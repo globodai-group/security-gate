@@ -23,6 +23,10 @@ class GateError(Exception):
     """A configuration, input, or network error that must fail the gate."""
 
 
+class AdvisoryNotFound(GateError):
+    """OSV has no record under this identifier (an alias only known inside another record)."""
+
+
 def canonical_id(vulnerability):
     identifiers = [str(vulnerability.get("id", ""))]
     identifiers.extend(str(alias) for alias in vulnerability.get("aliases", []))
@@ -198,6 +202,10 @@ def advisory_from_osv(identifier):
     try:
         with urllib.request.urlopen(url, timeout=30) as response:
             return json.load(response)
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            raise AdvisoryNotFound(identifier) from error
+        raise GateError("OSV query failed for %s: %s" % (identifier, type(error).__name__)) from error
     except (OSError, ValueError, json.JSONDecodeError) as error:
         raise GateError("OSV query failed for %s: %s" % (identifier, type(error).__name__)) from error
 
@@ -244,6 +252,22 @@ def scan_packages(scan):
                 yield result, package_record, package, vulnerability
 
 
+def fetch_first_known(fetch_advisory, identifier, vulnerability):
+    """Fetch the preferred (GHSA) record, falling back to the scanner's own id when OSV does not serve the alias."""
+    candidates = [identifier, str(vulnerability.get("id", ""))]
+    candidates.extend(str(alias) for alias in vulnerability.get("aliases", []))
+    tried = []
+    for candidate in candidates:
+        if not candidate or candidate in tried:
+            continue
+        tried.append(candidate)
+        try:
+            return fetch_advisory(candidate)
+        except AdvisoryNotFound:
+            continue
+    raise GateError("OSV has no record for %s" % ", ".join(tried))
+
+
 def evaluate_scan(scan, ignores, fetch_advisory=advisory_from_osv):
     cache = {}
     findings = []
@@ -252,7 +276,7 @@ def evaluate_scan(scan, ignores, fetch_advisory=advisory_from_osv):
         identifier = canonical_id(vulnerability)
         if not scanner_severity(vulnerability):
             if identifier not in cache:
-                cache[identifier] = fetch_advisory(identifier)
+                cache[identifier] = fetch_first_known(fetch_advisory, identifier, vulnerability)
             fetched = cache[identifier]
             if not isinstance(fetched, dict):
                 raise GateError("OSV query returned invalid data for %s" % identifier)

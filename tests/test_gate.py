@@ -165,6 +165,48 @@ class GateTests(unittest.TestCase):
         self.assertEqual("HIGH", findings[0]["severity"])
         self.assertEqual(1, len(gate.emit_annotations(findings)))
 
+    def test_missing_ghsa_alias_falls_back_to_scanner_id(self):
+        scan = {
+            "results": [{
+                "source": {"path": "Cargo.lock", "type": "lockfile"},
+                "packages": [{
+                    "package": {"name": "rust-crate", "version": "1.0.0", "ecosystem": "crates.io"},
+                    "vulnerabilities": [{
+                        "id": "RUSTSEC-2026-0001",
+                        "aliases": ["GHSA-rust-0001"],
+                    }],
+                }],
+            }],
+        }
+        calls = []
+
+        def fetch(identifier):
+            calls.append(identifier)
+            if identifier == "GHSA-rust-0001":
+                raise gate.AdvisoryNotFound(identifier)
+            return {"id": identifier, "aliases": ["GHSA-rust-0001"], "database_specific": {"severity": "HIGH"}}
+
+        findings = gate.evaluate_scan(scan, [], fetch_advisory=fetch)
+        self.assertEqual(["GHSA-rust-0001", "RUSTSEC-2026-0001"], calls)
+        self.assertEqual("HIGH", findings[0]["severity"])
+
+    def test_advisory_unknown_everywhere_fails(self):
+        scan = {
+            "results": [{
+                "source": {"path": "Cargo.lock", "type": "lockfile"},
+                "packages": [{
+                    "package": {"name": "rust-crate", "version": "1.0.0", "ecosystem": "crates.io"},
+                    "vulnerabilities": [{"id": "RUSTSEC-2026-0002", "aliases": ["GHSA-rust-0002"]}],
+                }],
+            }],
+        }
+
+        def fetch(identifier):
+            raise gate.AdvisoryNotFound(identifier)
+
+        with self.assertRaisesRegex(gate.GateError, "OSV has no record for GHSA-rust-0002, RUSTSEC-2026-0002"):
+            gate.evaluate_scan(scan, [], fetch_advisory=fetch)
+
     def test_malware_ignore_is_rejected(self):
         with self.assertRaisesRegex(gate.GateError, "MAL advisories cannot be ignored"):
             self.evaluate(
