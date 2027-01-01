@@ -190,6 +190,35 @@ class GateTests(unittest.TestCase):
         self.assertEqual(["GHSA-rust-0001", "RUSTSEC-2026-0001"], calls)
         self.assertEqual("HIGH", findings[0]["severity"])
 
+    def test_missing_ghsa_alias_fallback_to_non_blocking_advisory_passes(self):
+        # Real case: zbus 5.19.2 / RUSTSEC-2026-0752, whose GHSA alias has no OSV
+        # record (404). The gate must fall back to the scanner id, read the advisory
+        # severity there, and let a non-blocking (local DoS) advisory pass.
+        scan = {
+            "results": [{
+                "source": {"path": "Cargo.lock", "type": "lockfile"},
+                "packages": [{
+                    "package": {"name": "zbus", "version": "5.19.2", "ecosystem": "crates.io"},
+                    "vulnerabilities": [{
+                        "id": "RUSTSEC-2026-0752",
+                        "aliases": ["GHSA-jpqc-cvpm-8cx4"],
+                    }],
+                }],
+            }],
+        }
+        calls = []
+
+        def fetch(identifier):
+            calls.append(identifier)
+            if identifier == "GHSA-jpqc-cvpm-8cx4":
+                raise gate.AdvisoryNotFound(identifier)
+            return {"id": identifier, "aliases": ["GHSA-jpqc-cvpm-8cx4"], "database_specific": {"severity": "MODERATE"}}
+
+        findings = gate.evaluate_scan(scan, [], fetch_advisory=fetch)
+        self.assertEqual(["GHSA-jpqc-cvpm-8cx4", "RUSTSEC-2026-0752"], calls)
+        self.assertEqual("MODERATE", findings[0]["severity"])
+        self.assertEqual([], gate.emit_annotations(findings))
+
     def test_advisory_unknown_everywhere_fails(self):
         scan = {
             "results": [{
